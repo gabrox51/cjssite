@@ -144,17 +144,24 @@ function paintArtTriangle(src,dst){
  let a=(U[0]*vy-V[0]*uy)/det,c=(-U[0]*vx+V[0]*ux)/det,b=(U[1]*vy-V[1]*uy)/det,d=(-U[1]*vx+V[1]*ux)/det;
  let e=d0[0]-a*s0[0]-c*s0[1],f=d0[1]-b*s0[0]-d*s0[1];
  const cx=(d0[0]+d1[0]+d2[0])/3,cy=(d0[1]+d1[1]+d2[1])/3;
- const expanded=dst.map(p=>{const dx=p[0]-cx,dy=p[1]-cy,L=Math.hypot(dx,dy)||1;return[p[0]+.65*dx/L,p[1]+.65*dy/L]});
+ const expanded=dst.map(p=>{const dx=p[0]-cx,dy=p[1]-cy,L=Math.hypot(dx,dy)||1;return[p[0]+1.1*dx/L,p[1]+1.1*dy/L]});
  ctx.save();ctx.beginPath();ctx.moveTo(expanded[0][0],expanded[0][1]);ctx.lineTo(expanded[1][0],expanded[1][1]);ctx.lineTo(expanded[2][0],expanded[2][1]);ctx.closePath();ctx.clip();
  ctx.transform(a,b,c,d,e,f);ctx.drawImage(activeArt,0,0,612,792);ctx.restore();
 }
 function printFace(q,flat,kind){
  if(!activeArt||!flat)return;
- const frontFacing=cross(q[0],q[1],q[2]);
- if(kind!=='flat'&&!(kind==='front'&&frontFacing<0)&&!(kind==='back'&&frontFacing>0))return;
+ if(kind!=='front'&&kind!=='back')return;
  const src=flat.map(p=>[p[0]+306,417.937-p[2]]);
- if(src.length===3)paintArtTriangle(src,q);
- else {paintArtTriangle([src[0],src[1],src[2]],[q[0],q[1],q[2]]);paintArtTriangle([src[0],src[2],src[3]],[q[0],q[2],q[3]])}
+ const xs=src.map(p=>p[0]),ys=src.map(p=>p[1]);
+ if(!artRects.some(r=>Math.max(...xs)>=r[0]&&Math.min(...xs)<=r[2]&&Math.max(...ys)>=r[1]&&Math.min(...ys)<=r[3]))return;
+ // The printed side is the outside of the wall, including while unfolding.
+ // Cull each triangle individually; the curved wall can turn away within a quad.
+ for(const ids of (src.length===3?[[0,1,2]]:[[0,1,2],[0,2,3]])){
+   const dst=ids.map(i=>q[i]),winding=cross(dst[0],dst[1],dst[2]);
+   if(kind==='front'?winding<-.00001:winding>.00001){
+     paintArtTriangle(ids.map(i=>src[i]),dst);
+   }
+ }
 }
 function renderFlat(scale,cy){
   // Plane in the PDF coordinate system. Its 3D rotation is a single affine transform.
@@ -165,7 +172,7 @@ function renderFlat(scale,cy){
   const rgb=colors[material].map(v=>Math.round(clamp(v*normalLight+8,0,255)));
   ctx.fillStyle='rgb('+rgb.join(',')+')';ctx.fill(flatPath);
   // The PDF artwork is already aligned to the original vector outline.
-  if(activeArt&&Math.abs(a*d-b*c)>1e-7){ctx.save();ctx.clip(flatPath);ctx.drawImage(activeArt,0,0,612,792);ctx.restore()}
+  if(activeArt&&a*d-b*c>1e-7){ctx.save();ctx.clip(flatPath);ctx.drawImage(activeArt,0,0,612,792);ctx.restore()}
   ctx.restore();
 }
 let queuedDraw=0;
@@ -185,11 +192,16 @@ function draw(){if(!W||!H)return;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect
  };
  for(const panel of panels)add(panel.v.map(v=>pose(v,fold)),panel.kind,panel.v.map(v=>v.flat));
  faces.sort((a,b)=>a.z-b.z);
- for(const f of faces){let q=f.q;ctx.beginPath();ctx.moveTo(q[0][0],q[0][1]);for(let i=1;i<q.length;i++)ctx.lineTo(q[i][0],q[i][1]);ctx.closePath();ctx.fillStyle=f.color;ctx.fill();ctx.strokeStyle=f.color;ctx.lineWidth=.65;ctx.stroke();}
- if(activeArt)for(const f of faces)printFace(f.q,f.flat,f.kind);syncMini();
+ // Composite each wall tile and its ink together, in depth order. Drawing all
+ // ink after all paper would let far-side artwork bleed through nearer walls.
+ for(const f of faces){
+   let q=f.q;ctx.beginPath();ctx.moveTo(q[0][0],q[0][1]);for(let i=1;i<q.length;i++)ctx.lineTo(q[i][0],q[i][1]);ctx.closePath();
+   ctx.fillStyle=f.color;ctx.fill();ctx.strokeStyle=f.color;ctx.lineWidth=.65;ctx.stroke();
+   if(activeArt&&(f.kind==='front'||f.kind==='back'))printFace(f.q,f.flat,f.kind);
+ }syncMini();
 }
 function setFold(v,queued=false){fold=clamp(v,0,1);$('fold').value=Math.round(fold*100);$('percent').textContent=Math.round(fold*100)+'% dobrada';queued?scheduleDraw():draw()}
-function animate(to){const token=++animToken,start=performance.now(),from=fold;function step(now){if(token!==animToken)return;let k=clamp((now-start)/1300,0,1);setFold(mix(from,to,k*k*(3-2*k)));if(k<1)requestAnimationFrame(step)}requestAnimationFrame(step)}
+function animate(to,viewPitch=pitch){const token=++animToken,start=performance.now(),from=fold,fromPitch=pitch;function step(now){if(token!==animToken)return;let k=clamp((now-start)/1300,0,1),eased=k*k*(3-2*k);pitch=mix(fromPitch,viewPitch,eased);setFold(mix(from,to,eased));if(k<1)requestAnimationFrame(step)}requestAnimationFrame(step)}
 function compatibility(flag){compatible=flag;$('unavailable').classList.toggle('show',!flag);$('fold-badge').textContent=flag?'Modelo de teste':'Somente 2D';for(let id of ['fold','flat','animate','reset'])$(id).disabled=!flag;updateArt();draw()}
 function loadSvg(text,name,initial=false){if(!initial)invalidateShare();const parsed=svgParse(text);showDrawing(parsed);const sm=samples(parsed,140);if(initial)reference={parsed,sample:sm};imported=parsed;let isKnown=initial||similarity(sm,reference?.sample)&&parsed.paths.filter(x=>x.kind==='crease').map(x=>x.d.replace(/\s+/g,'')).join('')===reference.parsed.paths.filter(x=>x.kind==='crease').map(x=>x.d.replace(/\s+/g,'')).join('');flatPath=null;if(isKnown){flatPath=new Path2D();for(const cut of reference.parsed.paths.filter(x=>x.kind==='cut'))flatPath.addPath(new Path2D(cut.d));}let root=new DOMParser().parseFromString(text,'image/svg+xml').documentElement,raw=root.getAttribute('width')||'',mm=raw.endsWith('mm')?parseFloat(raw):NaN; $('dimensions').textContent=isKnown?'Modelo ilustrativo':Number.isFinite(mm)?'SVG: '+mm.toFixed(1)+' mm':'Escala do arquivo';$('file-status').textContent=name;$('import-notice').textContent='';$('import-notice').classList.remove('show');compatibility(isKnown);if(!isKnown){$('import-notice').textContent='Estrutura diferente: a importação 2D está disponível; dobra 3D ainda não validada.';$('import-notice').classList.add('show')}}
 
@@ -227,7 +239,7 @@ originalText.then(async t=>{loadSvg(t,'Caixa de batata média · modelo ilustrat
 $('file').addEventListener('change',async e=>{const f=e.target.files[0];if(!f)return;try{loadSvg(await f.text(),f.name)}catch(err){$('import-notice').textContent=err.message;$('import-notice').classList.add('show')}e.target.value=''});
 $('original').onclick=()=>originalText.then(t=>{loadSvg(t,'Caixa de batata média · modelo ilustrativo');setFold(1)});
 $('download').onclick=()=>{if(!imported)return;const sanitized=document.createElementNS(NS,'svg');sanitized.setAttribute('xmlns',NS);sanitized.setAttribute('viewBox',imported.vb.join(' '));for(const p of imported.paths){let el=makePath(p);el.setAttribute('stroke',p.kind==='cut'?'#000000':'#ed1c24');sanitized.append(el)}const blob=new Blob([imported===reference?.parsed?imported.text:new XMLSerializer().serializeToString(sanitized)],{type:'image/svg+xml'});let a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='faca-cjs.svg';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
-$('fold').oninput=e=>{animToken++;setFold(+e.target.value/100,true)};$('flat').onclick=()=>animate(0);$('animate').onclick=()=>{if(fold>.97){setFold(0)}animate(1)};$('reset').onclick=()=>{yaw=-.18;pitch=-.38;zoom=1;draw()};
+$('fold').oninput=e=>{animToken++;setFold(+e.target.value/100,true)};$('flat').onclick=()=>animate(0,.85);$('animate').onclick=()=>{if(fold>.97){pitch=.85;setFold(0)}animate(1,-.38)};$('reset').onclick=()=>{yaw=-.18;pitch=-.38;zoom=1;draw()};
 document.querySelectorAll('.swatch').forEach(b=>b.onclick=()=>{invalidateShare();material=b.dataset.material;document.querySelectorAll('.swatch').forEach(x=>x.classList.toggle('active',x===b));draw()});
 let pointers=new Map(),pinch=null;cv.onpointerdown=e=>{if(!compatible)return;cv.setPointerCapture(e.pointerId);pointers.set(e.pointerId,[e.clientX,e.clientY]);if(pointers.size===2){const a=[...pointers.values()];pinch=Math.hypot(a[0][0]-a[1][0],a[0][1]-a[1][1])}};cv.onpointermove=e=>{if(!pointers.has(e.pointerId))return;let p=pointers.get(e.pointerId);pointers.set(e.pointerId,[e.clientX,e.clientY]);if(pointers.size===2){const a=[...pointers.values()],d=Math.hypot(a[0][0]-a[1][0],a[0][1]-a[1][1]);if(pinch)zoom=clamp(zoom*d/pinch,.5,2.4);pinch=d}else{yaw+=(e.clientX-p[0])*.012;pitch=clamp(pitch+(e.clientY-p[1])*.01,-1.45,1.45)}scheduleDraw()};function release(e){pointers.delete(e.pointerId);pinch=null}cv.onpointerup=release;cv.onpointercancel=release;cv.onwheel=e=>{if(!compatible)return;e.preventDefault();zoom=clamp(zoom*Math.exp(-e.deltaY*.001),.5,2.4);scheduleDraw()};new ResizeObserver(resize).observe(cv);
 </script></body></html>
